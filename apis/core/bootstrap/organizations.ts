@@ -224,4 +224,21 @@ export const organizations = turtle`
   .
 }
 
+<organization/fta> {
+  <organization/fta>
+    a ${schema.Organization} ;
+    ${cc.publishGraph} <https://lindas.admin.ch/fta/cube> ;
+    ${cc.namespace} <https://finance.ld.admin.ch/fta/> ;
+    ${schema.dataset} <https://finance.ld.admin.ch/.well-known/void> ;
+    ${rdfs.label} "Administration fédérale des contributions"@fr ;
+    ${rdfs.label} "Administraziun federala da taglia"@rm ;
+    ${rdfs.label} "Amministrazione federale delle contribuzioni"@it ;
+    ${rdfs.label} "Eidgenössische Steuerverwaltung"@de ;
+    ${rdfs.label} "Federal Tax Administration"@en ;
+    ${dcat.accessURL} <https://finance.ld.admin.ch/sparql> ;
+    ${_void.sparqlEndpoint} <https://finance.ld.admin.ch/query> ;
+    ${cube.observedBy} <https://ld.admin.ch/office/V.1.5> ;
+  .
+}
+
 `
