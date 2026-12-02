@@ -16,6 +16,11 @@ const properties = [
   ['https://cube.link/observedBy', '${cube.observedBy}']
 ]
 
+function normalizeInputs (inputs) {
+  return Object.fromEntries(['TERMDAT_ID', 'NAMESPACE', 'PUBLISH_GRAPH', 'OBSERVED_BY']
+    .map(field => [field, typeof inputs[field] === 'string' ? inputs[field].trim() : '']))
+}
+
 function iri (value, field) {
   if (!value || /[\s<>"{}|^`\\$]/u.test(value) || !/^https?:\/\//.test(value)) {
     throw new Error(`${field} must be an absolute HTTP(S) IRI`)
@@ -25,6 +30,7 @@ function iri (value, field) {
 }
 
 export function prepare (source, inputs) {
+  inputs = normalizeInputs(inputs)
   if (!/^[1-9][0-9]*$/.test(inputs.TERMDAT_ID || '')) throw new Error('TERMDAT_ID must be a positive entry number')
   const namespace = iri(inputs.NAMESPACE, 'NAMESPACE')
   const graph = iri(inputs.PUBLISH_GRAPH, 'PUBLISH_GRAPH')
@@ -67,7 +73,8 @@ export function appendProfile (source, triples, id) {
 async function main () {
   const file = process.argv[3] || 'apis/core/bootstrap/organizations.ts'
   const source = await readFile(file, 'utf8')
-  const { id, bindings } = prepare(source, process.env)
+  const inputs = normalizeInputs(process.env)
+  const { id, bindings } = prepare(source, inputs)
   if (process.argv[2] === '--bindings') {
     process.stdout.write(bindings)
     if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `profile_id=${id}\n`)
@@ -76,7 +83,7 @@ async function main () {
   if (!process.argv[2]) throw new Error('Usage: node tools/propose-organization/index.mjs --bindings|triples.nt [organizations.ts]')
   const updated = appendProfile(source, await readFile(process.argv[2], 'utf8'), id)
   const bodyPath = join(process.env.RUNNER_TEMP || tmpdir(), 'organization-proposal.md')
-  await writeFile(bodyPath, `Add publishing profile \`${id}\` using [TERMDAT entry ${process.env.TERMDAT_ID}](https://www.termdat.bk.admin.ch/entry/${process.env.TERMDAT_ID}).\n\nThe profile was constructed from validated TERMDAT names on LINDAS production and the supplied publishing settings. Review the translations, organisation identity, graph permissions and public routing before merging.\n`)
+  await writeFile(bodyPath, `Add publishing profile \`${id}\` using [TERMDAT entry ${inputs.TERMDAT_ID}](https://www.termdat.bk.admin.ch/entry/${inputs.TERMDAT_ID}).\n\nThe profile was constructed from validated TERMDAT names on LINDAS production and the supplied publishing settings. Review the translations, organisation identity, graph permissions and public routing before merging.\n`)
   await writeFile(file, updated)
   console.log(`Generated ${id} in ${file}; PR description: ${bodyPath}`)
 }

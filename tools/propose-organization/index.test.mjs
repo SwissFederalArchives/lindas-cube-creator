@@ -25,6 +25,23 @@ test('appends CONSTRUCT output while preserving existing content and rejecting d
   assert.throws(() => prepare(updated, inputs), /already uses/)
 })
 
+test('trims surrounding whitespace from every input without changing the caller inputs', () => {
+  const padded = Object.fromEntries(Object.entries(inputs).map(([field, value]) => [field, ` \t\r\n${value}\u00a0 `]))
+  const original = { ...padded }
+  assert.deepEqual(prepare(source, padded), prepare(source, inputs))
+  assert.deepEqual(padded, original)
+  const updated = appendProfile(source, triple, 'foph')
+  assert.throws(() => prepare(updated, padded), /already uses/)
+})
+
+test('rejects blank inputs and whitespace inside identifiers after trimming', () => {
+  for (const field of Object.keys(inputs)) {
+    for (const value of [undefined, '', ' \t\r\n ', ` ${inputs[field].slice(0, 3)} ${inputs[field].slice(3)} `]) {
+      assert.throws(() => prepare(source, { ...inputs, [field]: value }), new RegExp(field))
+    }
+  }
+})
+
 test('rejects empty results and invalid publishing inputs', () => {
   assert.throws(() => appendProfile(source, '', 'foph'), /validated/)
   for (const override of [
