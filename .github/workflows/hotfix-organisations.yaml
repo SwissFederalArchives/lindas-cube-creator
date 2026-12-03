@@ -1,0 +1,141 @@
+name: Build October organisation-only API hotfix
+
+on:
+  push:
+    branches:
+      - hotfix/prod-organisations-2026-10-27
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      IMAGE: ghcr.io/swissfederalarchives/lindas-cube-creator-api
+      BASE_COMMIT: 2592033faf2cd75dcbff82a6acd219f160893941
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify the application diff contains only the two organisations
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code "$BASE_COMMIT" HEAD -- . ':!.github/workflows/hotfix-organisations.yaml' ':!apis/core/bootstrap/organizations.ts'
+          git show c07c81e851339e31a1ebce76c6696345c904fceb --format= -- apis/core/bootstrap/organizations.ts > "$RUNNER_TEMP/expected.patch"
+          git show 96fdffb3dd6154cfb2bf5afe267d4d97756501bb --format= -- apis/core/bootstrap/organizations.ts >> "$RUNNER_TEMP/expected.patch"
+          git worktree add --detach "$RUNNER_TEMP/expected" "$BASE_COMMIT"
+          git -C "$RUNNER_TEMP/expected" apply "$RUNNER_TEMP/expected.patch"
+          cmp "$RUNNER_TEMP/expected/apis/core/bootstrap/organizations.ts" apis/core/bootstrap/organizations.ts
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Compile only the organisation bootstrap module
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/compiler" --ignore-scripts --no-audit --no-fund typescript@4.5.5
+          mkdir -p "$RUNNER_TEMP/hotfix"
+          node <<'NODE'
+          const fs = require('fs');
+          const ts = require(process.env.RUNNER_TEMP + '/compiler/node_modules/typescript');
+          const result = ts.transpileModule(fs.readFileSync('apis/core/bootstrap/organizations.ts', 'utf8'), {
+            compilerOptions: { target: ts.ScriptTarget.ES2019, module: ts.ModuleKind.CommonJS, esModuleInterop: true },
+            reportDiagnostics: true,
+          });
+          if (result.diagnostics.length) throw new Error(JSON.stringify(result.diagnostics));
+          fs.writeFileSync(process.env.RUNNER_TEMP + '/hotfix/organizations.js', result.outputText);
+          NODE
+          cat > "$RUNNER_TEMP/hotfix/Dockerfile" <<'DOCKERFILE'
+          ARG BASE_IMAGE
+          FROM ${BASE_IMAGE}
+          COPY --chown=65534:65534 organizations.js /app/apis/core/bootstrap/organizations.js
+          DOCKERFILE
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pin and verify the original production image
+        shell: bash
+        run: |
+          set -euo pipefail
+          original="$IMAGE:api-test_2026-10-27_140316"
+          docker pull "$original"
+          revision=$(docker image inspect "$original" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
+          test "$revision" = "$BASE_COMMIT"
+          base=$(docker image inspect "$original" --format '{{index .RepoDigests 0}}')
+          echo "BASE_IMAGE=$base" >> "$GITHUB_ENV"
+          echo "HOTFIX_TAG=$IMAGE:hotfix-organisations-${GITHUB_SHA}" >> "$GITHUB_ENV"
+
+      - name: Build from the original image without installing dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --build-arg BASE_IMAGE="$BASE_IMAGE" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "ch.lindas.hotfix.base=$BASE_IMAGE" \
+            --tag "$HOTFIX_TAG" "$RUNNER_TEMP/hotfix"
+
+      - name: Validate RDF with the dependencies in the actual containers
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/check.cjs" <<'NODE'
+          const assert = require('assert');
+          const Parser = require('/app/node_modules/@rdfjs/parser-n3');
+          const stream = require('/app/node_modules/string-to-stream');
+          const { organizations } = require('/app/apis/core/bootstrap/organizations.js');
+          const quads = [];
+          const term = t => [t.termType, t.termType === 'BlankNode' ? 'blank' : t.value, t.language, t.datatype && t.datatype.value];
+          new Parser().import(stream(organizations.toString({base: 'https://example.test/api/'})))
+            .on('data', q => quads.push([q.subject, q.predicate, q.object, q.graph].map(term)))
+            .on('error', e => { console.error(e); process.exitCode = 1; })
+            .on('end', () => {
+              if (process.env.EXPECT_ADDITIONS === 'yes') {
+                for (const slug of ['foph', 'fta']) {
+                  const group = quads.filter(q => q[3][1] === `https://example.test/api/organization/${slug}`);
+                  assert.strictEqual(group.length, 12);
+                  assert.strictEqual(group.filter(q => q[1][1] === 'http://www.w3.org/2000/01/rdf-schema#label').length, 5);
+                }
+              }
+              process.stdout.write(JSON.stringify(quads));
+            });
+          NODE
+          docker run --rm --entrypoint node -v "$RUNNER_TEMP/check.cjs:/tmp/check.cjs:ro" "$BASE_IMAGE" /tmp/check.cjs > "$RUNNER_TEMP/before.json"
+          docker run --rm --entrypoint node -e EXPECT_ADDITIONS=yes -v "$RUNNER_TEMP/check.cjs:/tmp/check.cjs:ro" "$HOTFIX_TAG" /tmp/check.cjs > "$RUNNER_TEMP/after.json"
+          node <<'NODE'
+          const fs = require('fs'), assert = require('assert');
+          const before = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/before.json'));
+          const after = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/after.json'));
+          const oldSet = new Set(before.map(JSON.stringify)), newSet = new Set(after.map(JSON.stringify));
+          for (const q of oldSet) assert(newSet.has(q), 'Original organisation data changed');
+          const added = after.filter(q => !oldSet.has(JSON.stringify(q)));
+          assert.strictEqual(added.length, 24);
+          assert(added.every(q => ['https://example.test/api/organization/foph', 'https://example.test/api/organization/fta'].includes(q[3][1])));
+          console.log('Verified original data preserved; only FOPH and FTA added.');
+          NODE
+
+      - name: Publish the verified image under a dedicated hotfix tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker push "$HOTFIX_TAG"
+          digest=$(docker image inspect "$HOTFIX_TAG" --format '{{index .RepoDigests 0}}')
+          {
+            echo '### PROD organisation-only image ready'
+            echo "API tag: \`$HOTFIX_TAG\`"
+            echo "API digest: \`$digest\`"
+            echo "Original API base: \`$BASE_IMAGE\`"
+            echo 'APP: `ghcr.io/swissfederalarchives/lindas-cube-creator-app:app-test_2026-10-27_140308`'
+            echo 'No deployment was performed. INT and existing image tags were left unchanged.'
+          } >> "$GITHUB_STEP_SUMMARY"
